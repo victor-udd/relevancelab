@@ -12,12 +12,16 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
     "test:watch": "vitest",
-    "db:start": "docker compose up -d",
+    "db:start": "docker compose up -d --wait",
     "db:stop": "docker compose stop",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
-    "db:status": "prisma migrate status"
+    "db:status": "prisma migrate status",
+    "db:test:generate": "node --env-file=.env.test ./node_modules/prisma/build/index.js generate",
+    "db:test:reset": "docker compose exec -T db dropdb -U postgres --if-exists --force relevancelab_test && docker compose exec -T db createdb -U postgres relevancelab_test",
+    "db:test:deploy": "node --env-file=.env.test ./node_modules/prisma/build/index.js migrate deploy",
+    "test:db": "npm run db:start && npm run db:test:generate && npm run db:test:reset && npm run db:test:deploy && npm test"
   },
   "engines": {
     "node": ">=22.12.0"

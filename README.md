@@ -46,7 +46,7 @@ A request passes through Zod, a controller, the evaluation service, and a reposi
 npm install
 npm run db:start
 cp .env.example .env
-npx prisma generate
+npm run db:generate
 npm run db:deploy
 npm run dev
 ```
@@ -55,17 +55,33 @@ npm run dev
 
 ## Tests
 
+The Postgres suites use the existing Compose Postgres service with a dedicated disposable database, `relevancelab_test`.
+
+Copy the test environment file once:
+
 ```bash
+cp .env.test.example .env.test
+```
+
+`.env.test` is ignored and must not be committed. Vitest loads it automatically before importing test files. Shell environment variables take precedence over its values. It points both `DATABASE_URL` and `TEST_DATABASE_URL` at `relevancelab_test`.
+
+One command starts Postgres, generates the Prisma client, recreates `relevancelab_test`, applies all existing migrations, and runs the full suite:
+
+```bash
+npm run test:db
+```
+
+`db:test:reset` drops and recreates only `relevancelab_test`; it never touches `relevancelab_dev`. Manual workflow:
+
+```bash
+npm run db:start
+npm run db:test:generate
+npm run db:test:reset
+npm run db:test:deploy
 npm test
 ```
 
-Metric and HTTP tests use the in-memory repository and do not need Postgres. They do not read `.env`.
-
-The Postgres suite runs only when `TEST_DATABASE_URL` points at a disposable database that already has migrations applied. It deletes every row in that database before each test.
-
-```bash
-TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:55433/relevancelab_test?schema=public npm test
-```
+Metric and HTTP tests use the in-memory repository. `npm test` loads `.env.test` and requires the generated Prisma client plus a prepared test database; `npm run test:db` handles all preparation.
 
 ## Endpoints
 
@@ -161,5 +177,5 @@ Runs are compatible only when they share the same dataset, `k`, `binaryThreshold
 - There is no endpoint to delete a dataset, query, qrel, or ranking yet. Qrels and ranking hits can be replaced wholesale.
 - The API does not import external qrels files. Labels are entered through the judgement endpoint.
 - One grade per document cannot represent annotator disagreement. A second reviewer for the same pair replaces the grade through the PUT endpoint.
-- The Postgres integration test is skipped unless `TEST_DATABASE_URL` is set, and that URL must point at a database you can wipe.
+- The Postgres integration suites use the disposable `relevancelab_test` database configured in `.env.test`. `npm run test:db` recreates it before each run, so point `TEST_DATABASE_URL` only at a database you can wipe.
 - The Dockerfile builds the image. Local development runs the API with Node and uses Compose only for Postgres.
