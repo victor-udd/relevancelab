@@ -18,7 +18,7 @@ Repository
 PostgreSQL
 ```
 
-The HTTP layer depends on a repository object. Production uses Prisma. Tests use an in-memory repository, and a separate suite uses Postgres when `TEST_DATABASE_URL` is set. Metric functions do not know about HTTP or the database. They receive ordered hits and a qrel map and return numbers.
+The HTTP layer depends on a repository object. Production uses Prisma. Tests use an in-memory repository, and a separate suite uses Postgres when `.env.test` or the shell provides `TEST_DATABASE_URL`. Metric functions do not know about HTTP or the database. They receive ordered hits and a qrel map and return numbers.
 
 ## Domain model
 
@@ -41,6 +41,14 @@ The repository reads the ranking, its hits, and the qrels for the dataset's quer
 
 That snapshot is the audit record. Reading an old run returns the numbers computed at the time and does not recompute them with current qrels, current hits, or current code.
 
+## Health and readiness
+
+`GET /health` is a liveness check. It reports that the process is running and does not touch PostgreSQL.
+
+`GET /ready` is a readiness check. On each request it runs `SELECT 1` through the Prisma readiness probe. A successful probe returns `200`; a database error or timeout returns `503` with the generic `NOT_READY` error. Error details are logged, not returned to the caller.
+
+The readiness probe races the query against a 2-second application-level deadline. The deadline determines the HTTP result; it does not cancel the database query or connection work already in progress. A failed readiness check is independent of `/health`.
+
 ## Listing and comparison
 
 Dataset and evaluation-run listings use keyset pagination rather than offsets. Both order by `createdAt` descending, then `id` descending, and fetch `limit + 1` rows so `hasMore` is known without a count query. The cursor is a base64url-encoded `{ v, resource, createdAt, id }` payload. The next page uses:
@@ -52,13 +60,13 @@ OR (createdAt = cursor.createdAt AND id < cursor.id)
 
 `resource` ties a cursor to one listing endpoint; a cursor from the other listing is rejected. UUID tie-breaking uses canonical string comparison, which matches PostgreSQL's UUID byte ordering, so the in-memory and Postgres repositories produce the same page sequence even when timestamps collide at millisecond precision. Concurrent inserts that sort before a cursor do not appear in later pages; listings do not promise snapshot isolation.
 
-`Dataset` has no `(createdAt, id)` index in M3. Dataset listing therefore sorts the table instead of walking an index. This is an accepted trade-off because dataset volume is expected to be small and the milestone avoids a schema change. `EvaluationRun` already has a `(rankingId, createdAt)` index for per-ranking listings. Add a dataset index if dataset volume makes the sort measurable.
+`Dataset` has no `(createdAt, id)` index. Dataset listing therefore sorts the table instead of walking an index. This is an accepted trade-off because dataset volume is expected to be small. `EvaluationRun` already has a `(rankingId, createdAt)` index for per-ranking listings. Add a dataset index if dataset volume makes the sort measurable.
 
 Comparison loads both stored runs and checks dataset, `k`, `binaryThreshold`, and `metricVersion`; a mismatch is a `409`. It returns the stored aggregate metrics and the union of per-query metrics, with `delta = candidate - baseline`. A `null` on either side yields a `null` delta. Runs may contain different query populations; the response reports each side's `queryCount` and keeps missing queries as explicit `null` values instead of treating them as zero. Nothing is recomputed from current qrels or hits.
 
 ## What this process does not do
 
-It does not retrieve documents, call a search engine, or decide that a result is relevant. Those systems stay outside. This API only scores lists it is given. There is no authentication, no multi-tenancy, and no rate limit; the service binds to loopback in development.
+It does not retrieve documents, call a search engine, or decide that a result is relevant. Those systems stay outside. This API only scores lists it is given. There is no authentication or authorization, no multi-tenancy, and no rate limiting. Do not expose the service publicly or to an untrusted network without appropriate controls. Helmet headers, CORS, request validation, and the default loopback bind are not access controls; the loopback default is a development convenience, not a security boundary.
 
 ## Metric versions
 

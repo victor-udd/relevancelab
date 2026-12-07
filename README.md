@@ -18,9 +18,9 @@ Qrels are independent of rankings, so several systems can be scored against the 
 
 ## Stack
 
-- Node.js 22+
+- Node.js 22.12+ (CI and Docker use Node.js 24)
 - Express 5
-- PostgreSQL and Prisma
+- PostgreSQL and Prisma 7
 - Zod for request and environment validation
 - Vitest and Supertest
 - Pino for logs
@@ -42,16 +42,37 @@ A request passes through Zod, a controller, the evaluation service, and a reposi
 
 ## Configure and run
 
+RelevanceLab requires Node.js 22.12 or newer. CI and the Docker image use Node.js 24.
+
 ```bash
-npm install
-npm run db:start
+npm ci
 cp .env.example .env
+npm run db:start
 npm run db:generate
 npm run db:deploy
 npm run dev
 ```
 
+Use `npm install` instead of `npm ci` when changing dependencies.
+
+`.env.example` contains safe local defaults; copy it to `.env`. The `dev` and `start` scripts load `.env` with `--env-file-if-exists`. Prisma 7 reads `prisma7.config.ts`, which also loads `.env` when present. The generated client is written to `src/generated/prisma` and is not committed, so run `npm run db:generate` after install or dependency changes.
+
 `docker compose` publishes Postgres on `127.0.0.1:55433` with trust authentication, for local development only. The API listens on `127.0.0.1:3000` unless `PORT` is set.
+
+## Database scripts
+
+| Script | Purpose |
+| --- | --- |
+| `db:start` | Start the existing Compose PostgreSQL service and wait for its health check. |
+| `db:stop` | Stop the Compose PostgreSQL service. |
+| `db:generate` | Generate the Prisma 7 client from the schema. |
+| `db:migrate` | Create and apply a local development migration. |
+| `db:deploy` | Apply committed migrations to `DATABASE_URL`. |
+| `db:status` | Show migration status. |
+| `db:test:generate` | Generate the Prisma client using `.env.test`. |
+| `db:test:reset` | Drop and recreate only `relevancelab_test`. This is destructive to that database and does not touch `relevancelab_dev`. |
+| `db:test:deploy` | Apply committed migrations to the test database using `.env.test`. |
+| `test:db` | Start PostgreSQL, generate the client, reset `relevancelab_test`, apply migrations, and run `npm test`. |
 
 ## Tests
 
@@ -81,13 +102,32 @@ npm run db:test:deploy
 npm test
 ```
 
-Metric and HTTP tests use the in-memory repository. `npm test` loads `.env.test` and requires the generated Prisma client plus a prepared test database; `npm run test:db` handles all preparation.
+Metric and HTTP tests use the in-memory repository and do not require PostgreSQL. With `.env.test` present, `npm test` needs the generated Prisma client and a prepared test database; `npm run test:db` prepares both. If `.env.test` is absent, the Postgres suites are skipped and only the in-memory suite runs. A shell `TEST_DATABASE_URL` overrides `.env.test`; point it only at a disposable database.
+
+## Continuous integration
+
+GitHub Actions runs on pushes and pull requests to `main`. The workflow uses Node.js 24 and a PostgreSQL 18 service database named `relevancelab_ci`; job-level environment variables point both `DATABASE_URL` and `TEST_DATABASE_URL` at that service.
+
+The steps are:
+
+```text
+npm ci
+npm run db:generate
+npx prisma validate
+npm run db:deploy
+npm run typecheck
+npm run build
+npm test
+```
+
+CI does not use Docker Compose and does not need `.env.test`; the service database is disposable and isolated from local databases.
 
 ## Endpoints
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/health` | Process health |
+| GET | `/health` | Liveness: process is running |
+| GET | `/ready` | Readiness: PostgreSQL probe succeeds |
 | GET | `/openapi.json` | OpenAPI document |
 | POST | `/api/datasets` | Create a dataset |
 | GET | `/api/datasets` | List datasets newest first with cursor pagination |
@@ -102,6 +142,17 @@ Metric and HTTP tests use the in-memory repository. `npm test` loads `.env.test`
 | POST | `/api/comparisons` | Compare two compatible stored runs |
 
 Successful responses use `{ "success": true, "data": {}, "meta": {} }`. Failures use `{ "success": false, "error": { "code", "message", "details?", "requestId" } }` with a non-200 status.
+
+### Health and readiness
+
+`GET /health` is a liveness check. It returns `200` with `{ "success": true, "data": { "status": "ok" }, "meta": {} }` and does not query PostgreSQL.
+
+`GET /ready` is a readiness check. It runs `SELECT 1` against PostgreSQL on every request:
+
+- Ready: `200` with `{ "success": true, "data": { "status": "ready", "checks": { "database": "ok" } }, "meta": {} }`.
+- Not ready or timed out: `503` with `{ "success": false, "error": { "code": "NOT_READY", "message": "Service is not ready", "requestId": "..." } }`. Database error details are not returned.
+
+The readiness probe uses a 2-second application-level deadline by default. The deadline only decides the HTTP response; it does not cancel a database query that is already in progress. A failed readiness check does not affect `/health`, which reports only whether the process is running.
 
 ### Example
 
@@ -158,6 +209,12 @@ curl -s -X POST http://127.0.0.1:3000/api/comparisons \
 
 Runs are compatible only when they share the same dataset, `k`, `binaryThreshold`, and `metricVersion`; otherwise the response is `409`. Values come from the stored runs, never from a recomputation. Each metric returns `baseline`, `candidate`, and `delta`, where `delta` is `candidate - baseline` and is `null` when either side is `null`. The response also includes each run's `queryCount`. Queries missing from one side appear once with `null` values and a `null` delta on that side, so a changed query population is visible rather than treated as zero.
 
+## Security
+
+The API currently has no authentication or authorization. Any caller who can reach the service can read and modify datasets, qrels, rankings, and evaluation runs. There is no multi-tenancy and no rate limiting.
+
+Do not expose this service to the public internet or an untrusted network without appropriate security controls. Helmet security headers, CORS handling, Zod request validation, and the default loopback bind on `127.0.0.1` are not authentication or authorization. Loopback binding is a development default, not a security boundary; changing `HOST` exposes the same unauthenticated routes.
+
 ## Decisions
 
 - Human labels are the only relevance signal. Mixing in a model score would make the numbers impossible to check by hand.
@@ -173,7 +230,7 @@ Runs are compatible only when they share the same dataset, `k`, `binaryThreshold
 
 ## Limitations
 
-- There is no authentication, multi-tenancy, or rate limit.
+- There is no authentication, authorization, multi-tenancy, or rate limiting.
 - There is no endpoint to delete a dataset, query, qrel, or ranking yet. Qrels and ranking hits can be replaced wholesale.
 - The API does not import external qrels files. Labels are entered through the judgement endpoint.
 - One grade per document cannot represent annotator disagreement. A second reviewer for the same pair replaces the grade through the PUT endpoint.
